@@ -76,6 +76,25 @@ public class Anular {
                     .formatted(key_compra_venta);
 
             JSONArray cuotas = conectInstance.ejecutarConsultaArray(consultaGetCuotas);
+            if (cuotas == null) cuotas = new JSONArray();
+
+            // Cobros de cuotas (AmortizarCuotas) cuyo movimiento de caja no está ligado a esta venta: caja no los
+            // revertiría y la plata quedaría en caja mientras contabilidad la da por devuelta. Se anulan antes.
+            JSONObject cajaDetalles = obj.optJSONObject("caja_detalle");
+            int cobrosSueltos = 0;
+            for (int i = 0; i < cuotas.length(); i++) {
+                JSONArray amorts = cuotas.getJSONObject(i).optJSONArray("cuota_amortizacion");
+                if (amorts == null) continue;
+                for (int j = 0; j < amorts.length(); j++) {
+                    JSONObject a = amorts.getJSONObject(j);
+                    String kcd = a.optString("key_caja_detalle", "");
+                    if (!"Amortización".equals(a.optString("descripcion")) || kcd.isEmpty()) continue;
+                    if (cajaDetalles == null || !cajaDetalles.has(kcd)) cobrosSueltos++;
+                }
+            }
+            if (cobrosSueltos > 0) {
+                throw new Exception("La " + tipo + " tiene " + cobrosSueltos + " cobro(s) de cuotas registrados junto con otras deudas. Anule primero esos cobros (estado de cuenta del cliente o proveedor) y después la " + tipo + ".");
+            }
 
             JSONArray detallesm = new JSONArray();
 

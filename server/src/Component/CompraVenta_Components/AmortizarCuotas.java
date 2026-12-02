@@ -39,67 +39,74 @@ public class AmortizarCuotas {
             asiento.key_empresa = obj.getString("key_empresa");
             asiento.key_usuario = obj.getString("key_usuario");
 
-            JSONObject tags = new JSONObject()
-                .put("key_usuario", obj.getString("key_usuario"))
-                .put("key_empresa", asiento.key_empresa);
-
-
-
             JSONObject tiposPago = data.getJSONObject("tipos_pago");
             JSONArray key_cuotas = data.getJSONArray("cuotas");
 
-            String query = """
-                    select array_to_json(array_agg(cuota.*)) as json
-                    from cuota
-                    where cuota.key in (
-                        select json_array_elements_text('%s')::text
-                    )
-                    """.formatted(key_cuotas.toString());
-
-            JSONArray cuotas = conectInstance.ejecutarConsultaArray(query);
+            // Cada cuota con su venta o compra: cliente (o proveedor) y sucursal van en los tags de cada línea, como en
+            // el asiento de la venta, para el filtro por sucursal y el rastro por cliente.
+            JSONArray cuotas = conectInstance.ejecutarConsultaArray("""
+                    select coalesce(array_to_json(array_agg(sq.* order by sq.fecha, sq.codigo)), '[]'::json) as json from (
+                        select cuota.*, cv.key_empresa as cv_key_empresa, cv.estado as cv_estado, cv.key_sucursal as cv_key_sucursal,
+                               coalesce(nullif(cv.key_cliente, ''), nullif(cv.key_proveedor, '')) as cv_key_cliente
+                        from cuota join compra_venta cv on cv.key = cuota.key_compra_venta
+                        where cuota.key in (select json_array_elements_text('%s')::text) and cuota.estado > 0
+                    ) sq
+                    """.formatted(key_cuotas.toString()));
+            if (cuotas.length() != key_cuotas.length()) throw new Exception("Alguna de las cuotas no existe o está anulada.");
 
             JSONObject tiposPagosConta = new JSONObject();
-
+            JSONArray keysCompraVenta = new JSONArray();
+            java.util.Set<String> sucursales = new java.util.HashSet<>();
+            java.util.Set<String> clientes = new java.util.HashSet<>();
+            double deudaTotal = 0;
 
             JSONArray amortizaciones = new JSONArray();
             for (int i = 0; i < cuotas.length(); i++) {
                 JSONObject cuota = cuotas.getJSONObject(i);
+                if (!cuota.optString("cv_key_empresa").equals(asiento.key_empresa)) throw new Exception("La cuota " + cuota.optString("codigo") + " no es de esta empresa.");
+                if (cuota.optInt("cv_estado", 0) <= 0) throw new Exception("La cuota " + cuota.optString("codigo") + " es de una venta o compra anulada.");
+                if (cuota.optString("key_cuenta_contable", "").isEmpty()) throw new Exception("La cuota " + cuota.optString("codigo") + " no tiene cuenta contable: corregir el plan de pagos.");
+
+                String key_compra_venta = cuota.getString("key_compra_venta");
+                if (!keysCompraVenta.toList().contains(key_compra_venta)) keysCompraVenta.put(key_compra_venta);
+                sucursales.add(cuota.optString("cv_key_sucursal", ""));
+                clientes.add(cuota.optString("cv_key_cliente", ""));
+
                 double monto = cuota.optDouble("monto", 0);
                 double monto_base = cuota.optDouble("monto_base", 0);
-                double tipo_cambio = monto_base / monto;
-                double total_amortizado = cuota.optDouble("total_amortizado", 0);
-                double total_amortizado_base = cuota.optDouble("total_amortizado_base", 0);
+                // Monto de la cuota (en su moneda) por cada unidad de moneda base.
+                double factor = monto_base != 0 ? monto / monto_base : 1;
                 String key_moneda = cuota.optString("key_moneda");
 
-                double deuda = monto - total_amortizado;
-                double deuda_base = monto_base - total_amortizado_base;
-
-                if (deuda <= 0) {
+                double deuda_base = redondear(monto_base - cuota.optDouble("total_amortizado_base", 0));
+                if (deuda_base <= 0) {
                     SConsole.log("La cuota ya esta pagada ", cuota.optString("key"));
                     continue;
                 }
+                deudaTotal += deuda_base;
+
+                JSONObject tagsCuota = new JSONObject()
+                        .put("key_usuario", obj.getString("key_usuario"))
+                        .put("key_empresa", asiento.key_empresa)
+                        .put("key_compra_venta", key_compra_venta)
+                        .put("key_sucursal", cuota.optString("cv_key_sucursal", ""))
+                        .put("key_cliente", cuota.optString("cv_key_cliente", ""));
+
                 for (String key_empresa_tipo_pago : JSONObject.getNames(tiposPago)) {
+                    if (deuda_base <= 0) break;
                     JSONObject tipoPago = tiposPago.getJSONObject(key_empresa_tipo_pago);
                     JSONObject empresaTipoPago = tipoPago.getJSONObject("empresa_tipo_pago");
                     double monto_nacional = tipoPago.optDouble("monto_nacional", 0);
-                    double monto_extranjera = tipoPago.optDouble("monto_extranjera", 0);
-                    double tipo_cambio_tp = monto_nacional / monto_extranjera;
+                    double monto_extranjera = tipoPago.optDouble("monto_extranjera", monto_nacional);
+                    double tipo_cambio_tp = monto_extranjera != 0 ? monto_nacional / monto_extranjera : 1;
                     double monto_gastado_nacional = tipoPago.optDouble("monto_gastado_nacional", 0);
                     double monto_gastado_extranjera = tipoPago.optDouble("monto_gastado_extranjera", 0);
 
-                    double monto_disponible = monto_nacional - monto_gastado_nacional;
+                    double monto_disponible = redondear(monto_nacional - monto_gastado_nacional);
+                    if (monto_disponible <= 0) continue;
 
-                    if (monto_disponible <= 0) {
-                        continue;
-                    }
-
-                    double monto_para_amortizar = 0;
-                    if (monto_disponible >= deuda_base) {
-                        monto_para_amortizar = deuda_base;
-                    } else {
-                        monto_para_amortizar = monto_disponible;
-                    }
-                    double monto_para_amortizar_extranjera = monto_para_amortizar * tipo_cambio;
+                    double monto_para_amortizar = Math.min(monto_disponible, deuda_base);
+                    double monto_para_amortizar_extranjera = redondear(monto_para_amortizar * factor);
 
                     JSONObject amort = new JSONObject();
                     amort.put("key", SUtil.uuid());
@@ -118,80 +125,77 @@ public class AmortizarCuotas {
                     amort.put("key_caja_detalle", tipoPago.optString("key_caja_detalle", null));
 
                     conectInstance.insertObject("cuota_amortizacion", amort);
-                    total_amortizado -= monto_para_amortizar_extranjera;
-                    total_amortizado_base -= monto_para_amortizar;
+                    deuda_base = redondear(deuda_base - monto_para_amortizar);
 
                     tipoPago.put("monto_gastado_nacional", monto_gastado_nacional + monto_para_amortizar);
-                    tipoPago.put("monto_gastado_extranjera",
-                            monto_gastado_extranjera + (monto_para_amortizar / tipo_cambio_tp));
+                    tipoPago.put("monto_gastado_extranjera", monto_gastado_extranjera + (monto_para_amortizar / tipo_cambio_tp));
 
                     amortizaciones.put(amort);
 
-                    tags.put("key_cuota", cuota.getString("key"));
-                    tags.put("key_cuota_amortizacion", amort.getString("key"));
-                    tags.put("key_empresa_tipo_pago", key_empresa_tipo_pago);
+                    // Un objeto de tags por línea: AsientoContableDetalle guarda la referencia.
+                    JSONObject tags = new JSONObject(tagsCuota.toString())
+                            .put("key_cuota", cuota.getString("key"))
+                            .put("key_cuota_amortizacion", amort.getString("key"))
+                            .put("key_empresa_tipo_pago", key_empresa_tipo_pago);
 
                     asiento.setDetalle(new AsientoContableDetalle(
                         cuota.getString("key_cuenta_contable"),
-                        "Amortización de cuota "+ cuota.getString("codigo")+" por medio de "+ empresaTipoPago.getString("descripcion"), 
+                        "Amortización de cuota "+ cuota.getString("codigo")+" por medio de "+ empresaTipoPago.getString("descripcion"),
                         tipo.equals("venta")?"haber":"debe",
-                        monto_para_amortizar, 
-                        monto_para_amortizar_extranjera, 
+                        monto_para_amortizar,
+                        monto_para_amortizar_extranjera,
                         tags));
 
                     if(tiposPagosConta.has(key_empresa_tipo_pago)){
                         JSONObject tp = tiposPagosConta.getJSONObject(key_empresa_tipo_pago);
                         tp.put("monto_nacional", tp.optDouble("monto_nacional", 0) + monto_para_amortizar);
-                        tp.put("monto_extranjera", tp.optDouble("monto_extranjera", 0) + monto_para_amortizar_extranjera);
+                        tp.put("monto_extranjera", tp.optDouble("monto_extranjera", 0) + monto_para_amortizar / tipo_cambio_tp);
                     }else{
                         JSONObject tp = new JSONObject();
                         tp.put("key_cuenta_contable", tipoPago.getString("key_cuenta_contable"));
                         tp.put("descripcion", empresaTipoPago.getString("descripcion"));
                         tp.put("monto_nacional", monto_para_amortizar);
-                        tp.put("monto_extranjera", monto_para_amortizar_extranjera);
-                        tiposPagosConta.put(key_empresa_tipo_pago, tp); 
+                        tp.put("monto_extranjera", monto_para_amortizar / tipo_cambio_tp);
+                        tiposPagosConta.put(key_empresa_tipo_pago, tp);
                     }
-
                 }
-                cuota.optDouble("total_amortizado", total_amortizado);
-                cuota.optDouble("total_amortizado_base", total_amortizado_base);
-                deuda = monto - total_amortizado;
-                deuda_base = monto_base - total_amortizado_base;
                 if (deuda_base <= 0) {
                     SConsole.log("La cuota se pago completa", cuota.getString("key"));
                 } else {
-                    SConsole.log("La cuota se pago parcial aun se debe MN:", deuda_base, "ME:", deuda,
-                            cuota.getString("key"));
+                    SConsole.log("La cuota se pago parcial aun se debe MN:", deuda_base, cuota.getString("key"));
                 }
             }
 
-            double total_monto_restante = 0;
-            double total_monto_extranjera_restante = 0;
+            if (amortizaciones.length() == 0) throw new Exception("Las cuotas elegidas ya están pagadas.");
+
+            // Lo cobrado no puede superar la deuda: el movimiento de caja se registra por el monto entero y lo que
+            // sobre quedaría en caja sin comprobante.
+            double sobrante = 0;
             for (String key : JSONObject.getNames(tiposPago)) {
                 JSONObject tipoPago = tiposPago.getJSONObject(key);
-                total_monto_restante += (tipoPago.optDouble("monto_nacional", 0)
-                        - tipoPago.optDouble("monto_gastado_nacional", 0));
-                total_monto_extranjera_restante += (tipoPago.optDouble("monto_extranjera", 0)
-                        - tipoPago.optDouble("monto_gastado_extranjera", 0));
-                if (total_monto_restante > 0) {
-                    SConsole.log("Sobro dinero en el tipo_pago", tipoPago, "total_monto_restante", total_monto_restante,
-                            "total_monto_extranjera_restante", total_monto_extranjera_restante);
-                }
+                sobrante += tipoPago.optDouble("monto_nacional", 0) - tipoPago.optDouble("monto_gastado_nacional", 0);
+            }
+            if (redondear(sobrante) > 0.01) {
+                throw new Exception("El monto ingresado supera la deuda de las cuotas elegidas (" + redondear(deudaTotal) + "). Sobran " + redondear(sobrante) + ".");
             }
 
+            // Líneas de caja o banco: con el cliente y la sucursal si son los mismos para todas las cuotas.
+            JSONObject tagsPago = new JSONObject()
+                    .put("key_usuario", obj.getString("key_usuario"))
+                    .put("key_empresa", asiento.key_empresa);
+            if (sucursales.size() == 1) tagsPago.put("key_sucursal", sucursales.iterator().next());
+            if (clientes.size() == 1) tagsPago.put("key_cliente", clientes.iterator().next());
+            if (keysCompraVenta.length() == 1) tagsPago.put("key_compra_venta", keysCompraVenta.getString(0));
 
-            for (int i = 0; i < JSONObject.getNames(tiposPagosConta).length; i++) {
-
-                JSONObject tipoPagoConta = tiposPagosConta.getJSONObject(JSONObject.getNames(tiposPagosConta)[i]);
-                tags.put("key_empresa_tipo_pago", JSONObject.getNames(tiposPagosConta)[i]);
+            for (String key_etp : JSONObject.getNames(tiposPagosConta)) {
+                JSONObject tipoPagoConta = tiposPagosConta.getJSONObject(key_etp);
                 asiento.setDetalle(new AsientoContableDetalle(
                         tipoPagoConta.getString("key_cuenta_contable"),
-                        "Amortización de cuota por medio de "+ tipoPagoConta.getString("descripcion"), 
+                        "Amortización de cuota por medio de "+ tipoPagoConta.getString("descripcion"),
                         tipo.equals("venta")?"debe":"haber",
-                        tipoPagoConta.getDouble("monto_nacional"), 
-                        tipoPagoConta.getDouble("monto_extranjera"),
-                        tags));
-                
+                        redondear(tipoPagoConta.getDouble("monto_nacional")),
+                        redondear(tipoPagoConta.getDouble("monto_extranjera")),
+                        new JSONObject(tagsPago.toString()).put("key_empresa_tipo_pago", key_etp)));
             }
 
             JSONObject response = asiento.enviar();
@@ -200,6 +204,7 @@ public class AmortizarCuotas {
                 throw new Exception(response.getString("error"));
             }
 
+            data.put("keys_compra_venta", keysCompraVenta);
             data.put("asiento_contable", new JSONObject().put("key", asiento.key).put("codigo", asiento.codigo));
 
             conectInstance.commit();
@@ -219,6 +224,10 @@ public class AmortizarCuotas {
                 conectInstance.close();
             }
         }
+    }
+
+    private static double redondear(double v) {
+        return Math.round(v * 100.0) / 100.0;
     }
 
 }

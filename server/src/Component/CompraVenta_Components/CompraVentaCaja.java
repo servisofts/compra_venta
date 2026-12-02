@@ -220,8 +220,39 @@ public class CompraVentaCaja {
 
                 if (tipoPago.getJSONObject("empresa_tipo_pago").getString("key_tipo_pago").equals("credito")) {
 
-                    cuota.put("descripcion", "Cuota Credito");
-                    conectInstance.insertObject("cuota", cuota);
+                    // Plan de pagos del carrito: [ { fecha, monto } ] en moneda base, tiene que sumar lo del crédito.
+                    // Sin plan, una cuota que vence a los dias_credito del tipo de pago (0 o vacío = hoy).
+                    JSONArray plan = tipoPago.optJSONArray("plan");
+                    JSONObject etpCredito = tipoPago.getJSONObject("empresa_tipo_pago");
+                    if (plan == null || plan.length() == 0) {
+                        int dias = etpCredito.optInt("dias_credito", 0);
+                        String vence = SUtil.now().substring(0, 10);
+                        if (dias > 0) vence = java.time.LocalDate.parse(vence).plusDays(dias).toString();
+                        plan = new JSONArray().put(new JSONObject().put("fecha", vence).put("monto", tipoPago.getDouble("monto_nacional")));
+                    }
+                    if (plan.length() > 360) throw new Exception("Máximo 360 cuotas.");
+                    double totalCredito = tipoPago.getDouble("monto_nacional");
+                    double factor = totalCredito != 0 ? tipoPago.getDouble("monto_extranjera") / totalCredito : 1;
+                    double suma = 0;
+                    for (int c = 0; c < plan.length(); c++) suma += plan.getJSONObject(c).optDouble("monto", 0);
+                    if (Math.abs(suma - totalCredito) > 0.01) {
+                        throw new Exception("El plan de pagos suma " + Math.round(suma * 100.0) / 100.0 + " y el crédito es " + totalCredito + ".");
+                    }
+                    for (int c = 0; c < plan.length(); c++) {
+                        JSONObject p = plan.getJSONObject(c);
+                        String fecha = p.optString("fecha", "");
+                        if (!fecha.matches("\\d{4}-\\d{2}-\\d{2}.*")) throw new Exception("Plan de pagos: la cuota " + (c + 1) + " no tiene una fecha válida.");
+                        double montoCuota = Math.round(p.optDouble("monto", 0) * 100.0) / 100.0;
+                        if (montoCuota <= 0) throw new Exception("Plan de pagos: la cuota " + (c + 1) + " tiene que ser mayor a 0.");
+                        JSONObject cuotaPlan = new JSONObject(cuota.toString());
+                        if (c > 0) cuotaPlan.put("key", SUtil.uuid()).put("codigo", (cuotas.length() + c) + "");
+                        cuotaPlan.put("fecha", fecha.substring(0, 10));
+                        cuotaPlan.put("monto_base", montoCuota);
+                        cuotaPlan.put("monto", Math.round(montoCuota * factor * 100.0) / 100.0);
+                        cuotaPlan.put("descripcion", plan.length() == 1 ? "Cuota Credito" : "Cuota " + (c + 1) + "/" + plan.length());
+                        conectInstance.insertObject("cuota", cuotaPlan);
+                        if (c > 0) cuotas.put(cuotaPlan);
+                    }
 
                 } else {
                     cuota.put("descripcion", "Cuota Contado");
