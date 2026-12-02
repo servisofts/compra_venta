@@ -245,7 +245,7 @@ public class CompraVentaCaja {
                         double montoCuota = Math.round(p.optDouble("monto", 0) * 100.0) / 100.0;
                         if (montoCuota <= 0) throw new Exception("Plan de pagos: la cuota " + (c + 1) + " tiene que ser mayor a 0.");
                         JSONObject cuotaPlan = new JSONObject(cuota.toString());
-                        if (c > 0) cuotaPlan.put("key", SUtil.uuid()).put("codigo", (cuotas.length() + c) + "");
+                        if (c > 0) cuotaPlan.put("key", SUtil.uuid()).put("codigo", (Integer.parseInt(cuota.getString("codigo")) + c) + "");
                         cuotaPlan.put("fecha", fecha.substring(0, 10));
                         cuotaPlan.put("monto_base", montoCuota);
                         cuotaPlan.put("monto", Math.round(montoCuota * factor * 100.0) / 100.0);
