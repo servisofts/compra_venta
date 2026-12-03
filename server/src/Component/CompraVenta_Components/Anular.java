@@ -131,14 +131,14 @@ public class Anular {
                                 .put("tipo", "haber")
                                 .put("monto", monto_sin_pagar)
                                 .put("monto_me", monto_sin_pagar_me)
-                                .put("glosa", "Revertir cuota pendiente por " + tipoMovimiento));
+                                .put("glosa", "Anulación: se revierte la cuota pendiente por " + tipoMovimiento + " – " + etp.optString("descripcion", "")));
                     } else {
                         detallesm.put(new JSONObject()
                                 .put("key_cuenta_contable", etp.getString("key_cuenta_contable"))
                                 .put("tipo", "debe")
                                 .put("monto", monto_sin_pagar)
                                 .put("monto_me", monto_sin_pagar_me)
-                                .put("glosa", "Revertir cuota pendiente por " + tipoMovimiento));
+                                .put("glosa", "Anulación: se revierte la cuota pendiente por " + tipoMovimiento + " – " + etp.optString("descripcion", "")));
                     }
                     // Revertir cuota;
                 }
@@ -164,7 +164,7 @@ public class Anular {
                                     .put("tipo", "haber")
                                     .put("monto", amortizacion.getDouble("monto_base"))
                                     .put("monto_me", monto_me)
-                                    .put("glosa", "Revertir amortizacion realizada"));
+                                    .put("glosa", "Anulación: se devuelve el cobro – " + etp.optString("descripcion", "")));
 
                         }else{
                             JSONObject etp = empresa_tipo_pago
@@ -174,7 +174,7 @@ public class Anular {
                                     .put("tipo", "debe")
                                     .put("monto", amortizacion.getDouble("monto_base"))
                                     .put("monto_me", monto_me)
-                                    .put("glosa", "Revertir amortizacion realizada"));
+                                    .put("glosa", "Anulación: vuelve el pago – " + etp.optString("descripcion", "")));
                         }
                         amortizacion.put("estado", 0);
                         conectInstance.editObject("cuota_amortizacion", amortizacion);
