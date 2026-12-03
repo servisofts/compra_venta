@@ -47,13 +47,17 @@ public class AmortizarCuotas {
             JSONArray cuotas = conectInstance.ejecutarConsultaArray("""
                     select coalesce(array_to_json(array_agg(sq.* order by sq.fecha, sq.codigo)), '[]'::json) as json from (
                         select cuota.*, cv.key_empresa as cv_key_empresa, cv.estado as cv_estado, cv.key_sucursal as cv_key_sucursal,
-                               coalesce(nullif(cv.key_cliente, ''), nullif(cv.key_proveedor, '')) as cv_key_cliente
+                               coalesce(nullif(cv.key_cliente, ''), nullif(cv.key_proveedor, '')) as cv_key_cliente,
+                               cv.cliente->>'razon_social' as cv_razon_social,
+                               (select count(*) from cuota c2 where c2.key_compra_venta = cv.key and c2.estado > 0) as cv_total_cuotas
                         from cuota join compra_venta cv on cv.key = cuota.key_compra_venta
                         where cuota.key in (select json_array_elements_text('%s')::text) and cuota.estado > 0
                     ) sq
                     """.formatted(key_cuotas.toString()));
             if (cuotas.length() != key_cuotas.length()) throw new Exception("Alguna de las cuotas no existe o está anulada.");
 
+            // Glosas con contexto (2026-12-03): "Cobro de cuota 1/3 a PlastFarma (Bs 1.000)" en vez de "Amortización de cuotas".
+            java.util.Map<String, String> nombres = new java.util.HashMap<>();
             JSONObject tiposPagosConta = new JSONObject();
             JSONArray keysCompraVenta = new JSONArray();
             java.util.Set<String> sucursales = new java.util.HashSet<>();
@@ -140,7 +144,10 @@ public class AmortizarCuotas {
 
                     asiento.setDetalle(new AsientoContableDetalle(
                         cuota.getString("key_cuenta_contable"),
-                        "Amortización de cuota "+ cuota.getString("codigo")+" por medio de "+ empresaTipoPago.getString("descripcion"),
+                        GlosaCuota.corto((tipo.equals("venta") ? "Cobro cuota " : "Pago cuota ")
+                                + GlosaCuota.numero(cuota.optString("codigo"), cuota.optInt("cv_total_cuotas", 0))
+                                + (nombreDe(cuota, nombres).isEmpty() ? "" : " a " + nombreDe(cuota, nombres))
+                                + " – " + empresaTipoPago.getString("descripcion")),
                         tipo.equals("venta")?"haber":"debe",
                         monto_para_amortizar,
                         monto_para_amortizar_extranjera,
@@ -179,6 +186,21 @@ public class AmortizarCuotas {
                 throw new Exception("El monto ingresado supera la deuda de las cuotas elegidas (" + redondear(deudaTotal) + "). Sobran " + redondear(sobrante) + ".");
             }
 
+            // Encabezado: a quién, qué cuota(s) y cuánto.
+            String aQuien = "";
+            if (clientes.size() == 1) {
+                String n = nombreDe(cuotas.getJSONObject(0), nombres);
+                if (!n.isEmpty()) aQuien = " a " + n;
+            }
+            double totalCobrado = 0;
+            for (String key_etp : JSONObject.getNames(tiposPagosConta)) totalCobrado += tiposPagosConta.getJSONObject(key_etp).optDouble("monto_nacional", 0);
+            String queCuotas = cuotas.length() == 1
+                    ? "de cuota " + GlosaCuota.numero(cuotas.getJSONObject(0).optString("codigo"), cuotas.getJSONObject(0).optInt("cv_total_cuotas", 0))
+                    : "de " + cuotas.length() + " cuotas";
+            asiento.descripcion = GlosaCuota.corto((tipo.equals("venta") ? "Cobro " : "Pago ") + queCuotas + aQuien
+                    + " (Bs " + GlosaCuota.monto(redondear(totalCobrado)) + ")");
+            asiento.observacion = asiento.descripcion;
+
             // Líneas de caja o banco: con el cliente y la sucursal si son los mismos para todas las cuotas.
             JSONObject tagsPago = new JSONObject()
                     .put("key_usuario", obj.getString("key_usuario"))
@@ -191,7 +213,7 @@ public class AmortizarCuotas {
                 JSONObject tipoPagoConta = tiposPagosConta.getJSONObject(key_etp);
                 asiento.setDetalle(new AsientoContableDetalle(
                         tipoPagoConta.getString("key_cuenta_contable"),
-                        "Amortización de cuota por medio de "+ tipoPagoConta.getString("descripcion"),
+                        GlosaCuota.corto((tipo.equals("venta") ? "Cobro de cuotas" : "Pago de cuotas") + aQuien + " – " + tipoPagoConta.getString("descripcion")),
                         tipo.equals("venta")?"debe":"haber",
                         redondear(tipoPagoConta.getDouble("monto_nacional")),
                         redondear(tipoPagoConta.getDouble("monto_extranjera")),
@@ -230,4 +252,10 @@ public class AmortizarCuotas {
         return Math.round(v * 100.0) / 100.0;
     }
 
+
+    /** Nombre del cliente/proveedor de la cuota (una consulta a CRM por compra_venta como mucho). */
+    private static String nombreDe(JSONObject cuota, java.util.Map<String, String> nombres) {
+        return nombres.computeIfAbsent(cuota.optString("key_compra_venta"),
+                k -> GlosaCuota.nombre(cuota.optString("cv_razon_social", ""), cuota.optString("cv_key_cliente", "")));
+    }
 }

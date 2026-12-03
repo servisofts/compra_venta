@@ -104,9 +104,13 @@ public class AnularAmortizacion {
                             cuota_amortizacion.monto_base,
                             cuota_amortizacion.key_empresa_tipo_pago,
                             cuota.key_cuenta_contable,
-                            cuota.codigo AS codigo_cuota
+                            cuota.codigo AS codigo_cuota,
+                            cv.cliente->>'razon_social' AS cv_razon_social,
+                            coalesce(nullif(cv.key_cliente, ''), nullif(cv.key_proveedor, '')) AS cv_key_cliente,
+                            (SELECT count(*) FROM cuota c3 WHERE c3.key_compra_venta = cuota.key_compra_venta AND c3.estado > 0) AS cv_total_cuotas
                         FROM cuota_amortizacion
                         JOIN cuota ON cuota.key = cuota_amortizacion.key_cuota
+                        JOIN compra_venta cv ON cv.key = cuota.key_compra_venta
                         WHERE cuota_amortizacion.key_caja_detalle = '%s'
                           AND cuota_amortizacion.estado > 0
                     ) sq
@@ -141,8 +145,15 @@ public class AnularAmortizacion {
             }
 
             AsientoContable asiento = new AsientoContable(AsientoContableTipo.traspaso);
-            asiento.descripcion = "Anulación de amortización de cuotas";
-            asiento.observacion = "Anulación de amortización de cuotas";
+            // Glosa con contexto (2026-12-03): "Anulación del cobro de cuota 1/3 a PlastFarma".
+            String nombreGlosa = detalleContable.length() == 0 ? ""
+                    : GlosaCuota.nombre(detalleContable.getJSONObject(0).optString("cv_razon_social", ""), detalleContable.getJSONObject(0).optString("cv_key_cliente", ""));
+            String aQuien = nombreGlosa.isEmpty() ? "" : " a " + nombreGlosa;
+            String queCuotas = detalleContable.length() == 1
+                    ? "de cuota " + GlosaCuota.numero(detalleContable.getJSONObject(0).optString("codigo_cuota"), detalleContable.getJSONObject(0).optInt("cv_total_cuotas", 0))
+                    : "de " + detalleContable.length() + " cuotas";
+            asiento.descripcion = GlosaCuota.corto("Anulación del " + (tipo.equals("venta") ? "cobro " : "pago ") + queCuotas + aQuien);
+            asiento.observacion = asiento.descripcion;
             asiento.key_empresa = key_empresa;
             asiento.key_usuario = obj.getString("key_usuario");
 
@@ -164,7 +175,8 @@ public class AnularAmortizacion {
                 // Reversión del lado de la cuota: signo opuesto al que posteó AmortizarCuotas.
                 asiento.setDetalle(new AsientoContableDetalle(
                         det.getString("key_cuenta_contable"),
-                        "Anulación amortización de cuota " + det.optString("codigo_cuota", ""),
+                        GlosaCuota.corto("Anulación: " + (tipo.equals("venta") ? "cobro cuota " : "pago cuota ")
+                                + GlosaCuota.numero(det.optString("codigo_cuota", ""), det.optInt("cv_total_cuotas", 0)) + aQuien),
                         tipo.equals("venta") ? "debe" : "haber",
                         det.getDouble("monto_base"),
                         det.getDouble("monto"),
@@ -173,7 +185,7 @@ public class AnularAmortizacion {
                 // Reversión del lado del medio de pago: signo opuesto también.
                 asiento.setDetalle(new AsientoContableDetalle(
                         etp.getString("key_cuenta_contable"),
-                        "Anulación amortización por medio de " + etp.optString("descripcion", ""),
+                        GlosaCuota.corto("Anulación: " + (tipo.equals("venta") ? "se devuelve el cobro" : "vuelve el pago") + aQuien + " – " + etp.optString("descripcion", "")),
                         tipo.equals("venta") ? "haber" : "debe",
                         det.getDouble("monto_base"),
                         det.getDouble("monto"),
