@@ -122,10 +122,8 @@ public class Anular {
                     if (tipo_cambio != 1) {
                         monto_sin_pagar_me = Math.round(monto_sin_pagar * tipo_cambio * 100.0) / 100.0;
                     }
-                    String tipoMovimiento = "pagar";
-                    if (tipo.equals("compra")) {
-                        tipoMovimiento = "cobrar";
-                    }
+                    // La cuota de una venta es por cobrar (al cliente); la de una compra, por pagar (al proveedor).
+                    String tipoMovimiento = tipo.equals("compra") ? "pagar" : "cobrar";
                     JSONObject etp = empresa_tipo_pago.getJSONObject(cuota.getString("key_empresa_tipo_pago"));
                     if (tipo.equals("venta")) {
                         detallesm.put(new JSONObject()
