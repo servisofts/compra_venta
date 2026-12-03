@@ -49,7 +49,9 @@ public class AmortizarCuotas {
                         select cuota.*, cv.key_empresa as cv_key_empresa, cv.estado as cv_estado, cv.key_sucursal as cv_key_sucursal,
                                coalesce(nullif(cv.key_cliente, ''), nullif(cv.key_proveedor, '')) as cv_key_cliente,
                                cv.cliente->>'razon_social' as cv_razon_social,
-                               (select count(*) from cuota c2 where c2.key_compra_venta = cv.key and c2.estado > 0) as cv_total_cuotas
+                               (select count(*) from cuota c2 where c2.key_compra_venta = cv.key and c2.estado > 0) as cv_total_cuotas,
+                               (select count(*) from cuota c4 where c4.key_compra_venta = cv.key and c4.estado > 0
+                                  and (c4.fecha, c4.codigo) <= (cuota.fecha, cuota.codigo)) as cv_nro_cuota
                         from cuota join compra_venta cv on cv.key = cuota.key_compra_venta
                         where cuota.key in (select json_array_elements_text('%s')::text) and cuota.estado > 0
                     ) sq
@@ -145,7 +147,7 @@ public class AmortizarCuotas {
                     asiento.setDetalle(new AsientoContableDetalle(
                         cuota.getString("key_cuenta_contable"),
                         GlosaCuota.corto((tipo.equals("venta") ? "Cobro cuota " : "Pago cuota ")
-                                + GlosaCuota.numero(cuota.optString("codigo"), cuota.optInt("cv_total_cuotas", 0))
+                                + GlosaCuota.numero(cuota.optString("cv_nro_cuota", cuota.optString("codigo")), cuota.optInt("cv_total_cuotas", 0))
                                 + (nombreDe(cuota, nombres).isEmpty() ? "" : " a " + nombreDe(cuota, nombres))
                                 + " – " + empresaTipoPago.getString("descripcion")),
                         tipo.equals("venta")?"haber":"debe",
@@ -195,7 +197,7 @@ public class AmortizarCuotas {
             double totalCobrado = 0;
             for (String key_etp : JSONObject.getNames(tiposPagosConta)) totalCobrado += tiposPagosConta.getJSONObject(key_etp).optDouble("monto_nacional", 0);
             String queCuotas = cuotas.length() == 1
-                    ? "de cuota " + GlosaCuota.numero(cuotas.getJSONObject(0).optString("codigo"), cuotas.getJSONObject(0).optInt("cv_total_cuotas", 0))
+                    ? "de cuota " + GlosaCuota.numero(cuotas.getJSONObject(0).optString("cv_nro_cuota", cuotas.getJSONObject(0).optString("codigo")), cuotas.getJSONObject(0).optInt("cv_total_cuotas", 0))
                     : "de " + cuotas.length() + " cuotas";
             asiento.descripcion = GlosaCuota.corto((tipo.equals("venta") ? "Cobro " : "Pago ") + queCuotas + aQuien
                     + " (Bs " + GlosaCuota.monto(redondear(totalCobrado)) + ")");

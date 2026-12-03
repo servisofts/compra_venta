@@ -107,7 +107,9 @@ public class AnularAmortizacion {
                             cuota.codigo AS codigo_cuota,
                             cv.cliente->>'razon_social' AS cv_razon_social,
                             coalesce(nullif(cv.key_cliente, ''), nullif(cv.key_proveedor, '')) AS cv_key_cliente,
-                            (SELECT count(*) FROM cuota c3 WHERE c3.key_compra_venta = cuota.key_compra_venta AND c3.estado > 0) AS cv_total_cuotas
+                            (SELECT count(*) FROM cuota c3 WHERE c3.key_compra_venta = cuota.key_compra_venta AND c3.estado > 0) AS cv_total_cuotas,
+                            (SELECT count(*) FROM cuota c4 WHERE c4.key_compra_venta = cuota.key_compra_venta AND c4.estado > 0
+                               AND (c4.fecha, c4.codigo) <= (cuota.fecha, cuota.codigo)) AS cv_nro_cuota
                         FROM cuota_amortizacion
                         JOIN cuota ON cuota.key = cuota_amortizacion.key_cuota
                         JOIN compra_venta cv ON cv.key = cuota.key_compra_venta
@@ -150,7 +152,7 @@ public class AnularAmortizacion {
                     : GlosaCuota.nombre(detalleContable.getJSONObject(0).optString("cv_razon_social", ""), detalleContable.getJSONObject(0).optString("cv_key_cliente", ""));
             String aQuien = nombreGlosa.isEmpty() ? "" : " a " + nombreGlosa;
             String queCuotas = detalleContable.length() == 1
-                    ? "de cuota " + GlosaCuota.numero(detalleContable.getJSONObject(0).optString("codigo_cuota"), detalleContable.getJSONObject(0).optInt("cv_total_cuotas", 0))
+                    ? "de cuota " + GlosaCuota.numero(detalleContable.getJSONObject(0).optString("cv_nro_cuota", detalleContable.getJSONObject(0).optString("codigo_cuota")), detalleContable.getJSONObject(0).optInt("cv_total_cuotas", 0))
                     : "de " + detalleContable.length() + " cuotas";
             asiento.descripcion = GlosaCuota.corto("Anulación del " + (tipo.equals("venta") ? "cobro " : "pago ") + queCuotas + aQuien);
             asiento.observacion = asiento.descripcion;
@@ -176,7 +178,7 @@ public class AnularAmortizacion {
                 asiento.setDetalle(new AsientoContableDetalle(
                         det.getString("key_cuenta_contable"),
                         GlosaCuota.corto("Anulación: " + (tipo.equals("venta") ? "cobro cuota " : "pago cuota ")
-                                + GlosaCuota.numero(det.optString("codigo_cuota", ""), det.optInt("cv_total_cuotas", 0)) + aQuien),
+                                + GlosaCuota.numero(det.optString("cv_nro_cuota", det.optString("codigo_cuota", "")), det.optInt("cv_total_cuotas", 0)) + aQuien),
                         tipo.equals("venta") ? "debe" : "haber",
                         det.getDouble("monto_base"),
                         det.getDouble("monto"),
